@@ -1,0 +1,114 @@
+---
+title: "Modelo de imputación"
+subtitle: "Resumen metodológico y operativo"
+lang: es
+format:
+  html:
+    toc: true
+    toc-title: "Contenido"
+    number-sections: true
+    embed-resources: true
+---
+
+## Propósito
+
+El proyecto imputa la composición de componentes de remuneración para
+observaciones que tienen una remuneración total imputada (`ro_imp`), pero no
+cuentan con el desglose de sus componentes. El resultado conserva la
+remuneración total y genera componentes imputados cuya suma es consistente con
+ella.
+
+Los scripts originales implementan tres etapas: búsqueda de donantes,
+cálculo de ponderadores de componentes y actualización de la base final.
+`propuesta.R` reúne esas etapas en una única función parametrizable.
+
+## Insumos y resultado
+
+La base de entrada corresponde a un panel con periodo, atributos de
+clasificación, remuneración total y componentes. Para cada registro se usan,
+entre otras, las variables `ano`, `mes`, `categoria`, `tamano`, `rol`, `sexo`,
+`grupo`, `patron_gen`, `ro`, `ro_imp` y `ro_es_imp`.
+
+El proceso produce una base actualizada: para cada receptor imputado, los
+componentes se reemplazan por valores estimados y la remuneración total `ro`
+se recalcula como la suma de dichos componentes.
+
+## Etapa 1: correspondencia entre receptor y donante
+
+Un **receptor** es una observación del periodo de referencia para la cual
+`ro_es_imp` es igual a 1. Un **donante** es una observación no imputada que
+aporta una estructura de componentes.
+
+Para buscar donantes se generan cuatro llaves, ordenadas desde la coincidencia
+más específica a la más flexible:
+
+1. Misma empresa, sexo, grupo y patrón de componentes.
+2. Misma empresa, sexo y grupo.
+3. Misma categoría, tamaño, sexo, grupo y patrón de componentes.
+4. Misma categoría, tamaño, sexo y grupo.
+
+Las llaves 1 y 2 corresponden a un arrastre temporal de la misma empresa. Las
+llaves 3 y 4 corresponden a un hot deck dentro de un estrato. La búsqueda es
+en cascada: un receptor que obtiene donante en un nivel no pasa al siguiente.
+
+Cuando existen varios donantes en arrastre, se selecciona el más cercano en el
+tiempo. Ante un empate, se privilegia el periodo anterior. Para receptores con
+`ro_imp` positivo, el pool se restringe a donantes con `ro` positivo; en los
+demás casos se utiliza el pool completo de donantes elegibles.
+
+## Etapa 2: ponderadores e imputación de componentes
+
+Para cada componente $c_i$ del donante se calcula un ponderador relativo:
+
+$$w_i = \frac{c_i}{ro}$$
+
+En las llaves de arrastre se usan los componentes de un único donante. En las
+llaves de hot deck se agregan primero los componentes y la remuneración de los
+donantes del estrato, y luego se calcula la proporción.
+
+Los componentes imputados del receptor se obtienen aplicando esos ponderadores
+a su remuneración imputada:
+
+$$c_i^* = ro_{imp} \times w_i$$
+
+El modelo trabaja con los componentes 1 a 5, 7, 10 y 11. Los valores menores
+a 2 se llevan a cero y los restantes se redondean al entero más cercano.
+
+## Ajuste de consistencia
+
+El redondeo puede introducir una diferencia entre `ro_imp` y la suma de los
+componentes imputados. Esa diferencia se denomina residuo y se incorpora al
+primer componente imputado. Después del ajuste, se comprueba que:
+
+$$ro_{imp} - \sum_i c_i^* = 0$$
+
+Finalmente, la remuneración total se recalcula como la suma de los componentes
+actualizados.
+
+## Validaciones incluidas
+
+El flujo unificado verifica lo siguiente:
+
+- La presencia de las columnas requeridas en la base y en los períodos de
+  ejecución.
+- La unicidad del identificador de cada fila en la base final.
+- Que no existan dos imputaciones para un mismo receptor.
+- Que todos los receptores imputados existan en la base que se actualizará.
+- Que el residuo posterior al ajuste sea cero.
+- Que, para los receptores imputados, la remuneración recalculada sea igual a
+  `ro_imp`.
+
+## Uso seguro
+
+El repositorio no incluye datos ni rutas locales. `propuesta.R` expone la
+función `ejecutar_imputacion()`, cuyos argumentos reciben localmente el archivo
+de entrada, los períodos, el archivo de salida y, de forma opcional, un
+directorio de auditoría. Las rutas deben proporcionarse únicamente en el
+entorno seguro de ejecución.
+
+## Scripts del proyecto
+
+- `1 Motor_imputaciones_v2.R`: genera las correspondencias receptor--donante.
+- `2 Motor_componentes_imp.R`: calcula ponderadores y componentes imputados.
+- `4 Union_bases.R`: integra los componentes imputados en la base final.
+- `propuesta.R`: versión unificada, parametrizable y con validaciones.
