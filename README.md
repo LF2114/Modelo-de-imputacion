@@ -32,15 +32,15 @@ En la selección de donantes, se prioriza el período más cercano. En caso de e
 Para cada componente $j$, se calcula su participación en el total observado del donante o conjunto de donantes y se aplica al total previamente imputado del receptor:
 
 $$
-w_j=\frac{c_{jd}}{T_d},\qquad \widetilde{c}_{jr}=w_j\,T_r^*
+w_j=\frac{c_{jd}}{T_d},\qquad \widetilde{c}_{jr}=w_j\,T_r^{\ast}
 $$
 
-Donde $c_{jd}$ y $T_d$ corresponden al componente y al total del donante (o a sus sumas para un conjunto de donantes), y $T_r^*$ al total imputado del receptor.
+Donde $c_{jd}$ y $T_d$ corresponden al componente y al total del donante (o a sus sumas para un conjunto de donantes), y $T_r^{\ast}$ al total imputado del receptor.
 
 Tras el redondeo se ajusta el residuo para asegurar la cuadratura:
 
 $$
-\sum_j c_{jr}^*=T_r^*
+\sum_j c_{jr}^{\ast}=T_r^{\ast}
 $$
 
 | Variable | Componentes imputados |
