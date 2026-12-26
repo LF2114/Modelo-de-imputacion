@@ -81,7 +81,6 @@ gen_keys <- function(base) {
       key_n2 = paste(rol, sexo, grupo, sep = "|"),
       key_n3 = paste(categoria, tamano, sexo, grupo, patron_gen, sep = "|"),
       key_n4 = paste(categoria, tamano, sexo, grupo, sep = "|"),
-
       cadena_larga = paste(
         ano,
         mes,
@@ -102,35 +101,38 @@ gen_keys <- function(base) {
 
 #' Extrae las cadenas que requieren imputacion en el periodo de referencia
 #'
-#' Son las imputadas del periodo t: ro_es_imp == 1 y lag == 0.
+#' Son las imputadas del periodo t: og_es_imp == 1 y lag == 0.
 #'
 #' id_num identifica a cada receptor. Se conserva porque permite rastrear que
 #' donante recibio cada uno y reconstruir la tabla de correspondencia al final.
-gen_base_receptores <- function(base) {
+gen_base_receptores <- function(base, var_es_imp) {
   base |>
-    filter(ro_es_imp == 1, lag == 0) |>
+    filter(!!sym(var_es_imp) == 1, lag == 0) |>
     mutate(id_num = row_number())
 }
 
 
 #' Construye los dos pools de donantes posibles
 #'
-#' El pool depende de si el receptor tiene ro_imp positivo:
+#' El pool depende de si el receptor tiene eg_imp positivo:
 #'
-#'   ro_imp > 0   se exige que el donante tenga ro > 0, para no tomar la
+#'   eg_imp > 0   se exige que el donante tenga eg > 0, para no tomar la
 #'                estructura de una empresa sin remuneracion
 #'   resto        se acepta cualquier donante
 #'
 #' En la version con loop esta decision obligaba a recalcular base_donante en
 #' cada iteracion. Como solo hay dos resultados posibles, se precomputan una
 #' vez y cada receptor usa el que le corresponde.
-gen_pools_donantes <- function(base) {
+gen_pools_donantes <- function(base, var_es_imp, con_var, var) {
   # Negacion de la base receptora: todo lo que no es imputado en el periodo t
-  pool_base <- base |> filter(ro_es_imp != 1) #& lag != 0
+  pool_base <- base |> filter(!!sym(var_es_imp) != 1) #& lag != 0
 
-  list(
-    con_ro = pool_base |> filter(ro > 0),
-    sin_filtro = pool_base
+  setNames(
+    list(
+      pool_base |> filter(!!sym(var) > 0),
+      pool_base
+    ),
+    c(con_var, "sin_filtro")
   )
 }
 
@@ -198,7 +200,7 @@ seleccionar_mas_cercano <- function(candidatos) {
 #' La reduccion progresiva tambien hace que los niveles inferiores -que son
 #' los mas costosos, porque un estrato tiene muchas mas filas que una
 #' empresa- operen sobre pocos receptores.
-ejecutar_cascada <- function(base_receptores, pools) {
+ejecutar_cascada <- function(base_receptores, pools, var_imp, con_var) {
   keys <- paste0("key_n", 1:4)
   resultado <- vector("list", length(keys))
   pendientes <- base_receptores
@@ -210,13 +212,15 @@ ejecutar_cascada <- function(base_receptores, pools) {
       break
     }
 
-    # Cada receptor usa el pool que le corresponde segun su ro_imp. Se procesan
+    # Cada receptor usa el pool que le corresponde segun su og_imp. Se procesan
     # por separado y se combinan, en lugar de decidir fila por fila.
-    rec_con_ro <- pendientes |> filter(!is.na(ro_imp), ro_imp > 0)
-    rec_resto <- pendientes |> filter(is.na(ro_imp) | ro_imp <= 0)
+    rec_con_var <- pendientes |>
+      filter(!is.na(!!sym(var_imp)), !!sym(var_imp) > 0)
+    rec_resto <- pendientes |>
+      filter(is.na(!!sym(var_imp)) | !!sym(var_imp) <= 0)
 
     candidatos <- bind_rows(
-      buscar_donantes_nivel(rec_con_ro, pools$con_ro, key_var),
+      buscar_donantes_nivel(rec_con_var, pools[[con_var]], key_var),
       buscar_donantes_nivel(rec_resto, pools$sin_filtro, key_var)
     )
 
@@ -268,7 +272,15 @@ ejecutar_cascada <- function(base_receptores, pools) {
 #' @param ano Anio del periodo de referencia.
 #' @param mes Mes del periodo de referencia.
 #' @return Lista con la base de receptores y la tabla de correspondencia.
-gen_receptor_donante <- function(base, ano, mes) {
+gen_receptor_donante <- function(
+  base,
+  ano,
+  mes,
+  var_es_imp,
+  var_imp,
+  con_var,
+  var
+) {
   # 1. Llaves y desfase temporal
   base <-
     base |>
@@ -276,8 +288,8 @@ gen_receptor_donante <- function(base, ano, mes) {
     gen_periodo_ref(ano_ref = ano, mes_ref = mes)
 
   # 2. Receptores y pools de donantes
-  base_receptores <- gen_base_receptores(base)
-  pools <- gen_pools_donantes(base)
+  base_receptores <- gen_base_receptores(base, var_es_imp)
+  pools <- gen_pools_donantes(base, var_es_imp, con_var, var)
 
   if (nrow(base_receptores) == 0) {
     warning(sprintf("Sin receptores en %d-%02d", ano, mes), call. = FALSE)
@@ -288,7 +300,7 @@ gen_receptor_donante <- function(base, ano, mes) {
   }
 
   # 3. Cascada
-  donantes <- ejecutar_cascada(base_receptores, pools)
+  donantes <- ejecutar_cascada(base_receptores, pools, var_imp, con_var)
 
   # 4. Tabla de correspondencia
   tabla_correspondencia <-
@@ -315,27 +327,87 @@ gen_receptor_donante <- function(base, ano, mes) {
 # 6. EJECUCION
 # =========================================================================
 
-# Cargar la base en el objeto `base` desde el entorno seguro antes de ejecutar
-# este bloque. No se incluyen rutas ni nombres de archivos en el repositorio.
+# -------------------------------------------------------------------------
+# 6.1 Parámetro de ejecución
+# -------------------------------------------------------------------------
+inp_date <- "2025_01"
+inp_ruta <- file.path("data/intermediate/base2", inp_date)
+
+es_var <- "cl"
+if (es_var == "ro") {
+  nombase <- paste0("base_ejemplo_", inp_date, "_v2_ro.parquet")
+  print(es_var)
+} else {
+  nombase <- paste0("base_ejemplo_", inp_date, "_v2_cl.parquet")
+  print(es_var)
+}
+
+# -------------------------------------------------------------------------
+# 6.2 Configuración RO / CL
+# -------------------------------------------------------------------------
+
+config <-
+  tibble::tribble(
+    ~es_var , ~var_es_imp , ~con_var , ~var , ~var_imp , ~salida               ,
+    "ro"    , "ro_es_imp" , "con_ro" , "ro" , "ro_imp" , "donantes_ro" ,
+    "cl"    , "og_es_imp" , "con_og" , "og" , "og_imp" , "donantes_cl"
+  )
+
+parametros <-
+  config |>
+  filter(es_var == .env$es_var) |>
+  print()
+
+# -------------------------------------------------------------------------
+# 6.3 Parámetros del modelo
+# -------------------------------------------------------------------------
+
+var_es_imp <- parametros$var_es_imp
+con_var <- parametros$con_var
+var <- parametros$var
+var_imp <- parametros$var_imp
+salida <- parametros$salida
+
+# -------------------------------------------------------------------------
+# 6.4 carga de base
+# -------------------------------------------------------------------------
+
+base <- arrow::read_parquet(file.path(inp_ruta, nombase))
+
+
+# -------------------------------------------------------------------------
+# 6.5 definir periodos
+# -------------------------------------------------------------------------
 
 # Los periodos se definen como tibble en lugar de dos vectores sueltos: pmap
 # los toma por nombre, de modo que el orden de los argumentos de la funcion no
 # tiene que coincidir con el orden de las columnas.
-periodos <- tibble(
-  ano = rep(2026, 7),
-  mes = 1:7
-)
+
+periodos <-
+  base |>
+  distinct(ano, mes) |>
+  arrange(ano, mes) |>
+  print(n = 100)
+
+
+# -------------------------------------------------------------------------
+# 6.6 ejecución
+# -------------------------------------------------------------------------
 
 inicio <- Sys.time()
-
 receptor_donante <-
   pmap(
     periodos,
-    \(ano, mes) gen_receptor_donante(base = base, ano = ano, mes = mes)
+    ~ gen_receptor_donante(
+      ano = ..1,
+      mes = ..2,
+      base = base,
+      var_es_imp = var_es_imp,
+      var_imp = var_imp,
+      con_var = con_var,
+      var = var
+    )
   )
-
-fin <- Sys.time()
-fin - inicio
 
 
 # =========================================================================
@@ -358,6 +430,7 @@ receptor_donante_v2 <-
     tabla_c = map(receptor_donante, "tabla_correspondencia")
   )
 
+
 # Verificacion: ningun elemento vacio y las dimensiones son coherentes
 receptor_donante_v2 |>
   mutate(
@@ -376,4 +449,20 @@ receptor_donante_v2 |>
 # 8. EXPORT
 # =========================================================================
 
-# Guardar `receptor_donante_v2` en el destino seguro definido para la corrida.
+out_folder <- "data/intermediate/donors"
+
+dir.create(
+  out_folder,
+  recursive = TRUE,
+  showWarnings = FALSE
+)
+
+arrow::write_parquet(
+  receptor_donante_v2,
+  file.path(out_folder, paste0(salida, ".parquet"))
+)
+
+message("El script 1 Motor_imputaciones_v2 se ejecutó correctamente.")
+
+fin <- Sys.time()
+fin - inicio
